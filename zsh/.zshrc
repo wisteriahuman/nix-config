@@ -44,6 +44,30 @@ mkcd() {
   mkdir -p "$1" && cd "$1"
 }
 
+# 動画をDiscordに貼れるサイズ（既定9.5MB）のmp4にする
+vcompress() {
+  local in="$1" mb="${2:-9.5}"
+  [[ -f "$in" ]] || { echo "usage: vcompress <video> [MB=9.5]"; return 1; }
+  local out="${in:r}_discord.mp4" log="${TMPDIR:-/tmp}/vcompress-$$"
+  local -i limit=$(( mb * 1000000 )) abr=96 try size
+  local dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in")
+  local -i vbr=$(( limit * 8 / 1000 / dur - abr ))
+  for try in 1 2 3; do
+    (( vbr < 150 )) && { echo "長すぎる: ${dur}s を ${mb}MB に収めると画質が崩れる"; return 1; }
+    local -i side=$(( vbr < 2500 ? 1280 : 1920 ))
+    local vf="scale='min($side,iw)':'min($side,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    local -a v=(-vf "$vf" -c:v libx264 -preset slow -b:v ${vbr}k -maxrate $(( vbr * 3 / 2 ))k -bufsize $(( vbr * 2 ))k -pix_fmt yuv420p -passlogfile "$log")
+    ffmpeg -hide_banner -loglevel error -y -i "$in" $v -pass 1 -an -f null /dev/null &&
+    ffmpeg -hide_banner -loglevel error -y -i "$in" $v -pass 2 -c:a aac -b:a ${abr}k -movflags +faststart "$out" || { rm -f "$log"*; return 1; }
+    size=$(wc -c < "$out")
+    (( size <= limit )) && break
+    vbr=$(( (vbr + abr) * limit * 0.95 / size - abr ))
+  done
+  rm -f "$log"*
+  (( size <= limit )) || { echo "${mb}MB に収まらなかった: $out"; return 1; }
+  printf "%s (%.1fMB)\n" "$out" $(( size / 1e6 ))
+}
+
 ((${+commands[gshuf]})) && alias shuf='gshuf'
 
 eval "$(mise activate zsh)"
